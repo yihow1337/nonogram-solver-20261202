@@ -121,10 +121,61 @@ Restarts: if a pass exceeds its work cap, restart with a seeded-random tie-break
 choice and a larger cap. Dense random puzzles have many solutions, so a different branch order
 usually walks straight into one. The seed sequence is fixed, so the run stays deterministic.
 
-## 4. Budget
+## 4. What the tiers actually do, measured
 
-The unit of work is one line-DP call. Each instance gets a cap; whatever is left over after the
-cheap instances is shared among the ones that are still unsolved, in instance order. The caps are
-calibrated by measuring line-DP throughput locally and dividing by a safety factor for the grader's
-slower sandbox (gVisor on shared nodes). Nothing reads the clock, so both executions do exactly the
-same work and write the same bytes.
+The decisive measurement (`MAKEFUN_TRACE=1`, the `afterLines` field) is how much pure line solving
+settles on each tier of the practice set:
+
+| instance | size | unknown cells after line solving to a fixed point |
+| --- | --- | --- |
+| i001 | 22×17 | 8 of 374 |
+| i003 | 30×24 | 4 of 720 |
+| i005 | 44×43 | **1,874 of 1,892** |
+| i007 | 61×66 | **4,024 of 4,026** |
+
+The small tiers are dense and short, so a 22-cell line of 5 blocks has only ~250 arrangements and
+line solving nearly finishes the grid. A 61-cell line of ~12 blocks at density 0.5 has ~2×10^8
+arrangements, so **nothing at all is forced** and propagation carries no information: engine 1's DFS
+is then effectively blind, and 2.5 billion line-DP calls (13 s) do not finish a 41×43.
+
+The same slack means those grids have astronomically many solutions, which is why two further
+engines are in the file and take turns with engine 1 in the later rounds:
+
+* **Engine 2, best-response local search.** Hold every row at an exact arrangement of its clue and
+  minimise the columns' total "fewest flips to satisfy this clue" cost. One forward and one backward
+  pass of a column's clue automaton give, for every cell of it, that flip cost with the cell forced
+  either way — which is exactly the weight the row needs, so re-laying a row by its cheapest walk is
+  an exact best response. Columns still broken at a local minimum gain weight, which is the standard
+  escape. Measured: drives the cost from several hundred down to 80–210 and then plateaus.
+* **Engine 3, row at a time.** Reading a column top to bottom walks its clue's automaton, so after
+  y rows every column sits in a known state, and the number of ways r more cells can finish from a
+  state is a table computed once up front. Weighting each cell by −log(that count) makes the row's
+  cheapest walk the one maximising the product over columns of their remaining freedom: a mean-field
+  estimate of how many solutions still lie below. With one row of lookahead (a column mid-block
+  forces the cell under it, so about half of each row is dictated by the one above), the last rows
+  are handed to engine 1 to finish or refute exactly.
+
+Honest result: neither engine 2 nor engine 3 has yet solved an instance engine 1 cannot, so the
+score comes from engine 1. They are kept because they fail differently, and the hidden set is drawn
+fresh. Two weight-scale bugs found along the way are worth recording: `−log(count)` is negative, so
+a path carrying one "impossible" marker could still total under it and infeasible rows passed the
+check (fixed by shifting the weights up by log 2^H); and laying the first row with near-zero jitter
+made every restart redraw the same row and walk into the same dead end.
+
+## 5. Budget
+
+The unit of work is one automaton transition, counted rather than timed. Each instance gets
+`FIRST_OPS`; whatever is left then goes round robin to the instances still open, so a hard one never
+starves the others and the engines take turns at it. The total is calibrated by measuring throughput
+locally (~150 M/s) and leaving room for the grader's slower sandbox (gVisor on shared nodes): RULES
+asks for the slowest execution at about a third of the 60 s wall, and the practice set runs in ~5.5 s
+here. Nothing reads the clock, so both executions do exactly the same work and write the same bytes
+— checked by running the entry twice and diffing the output trees.
+
+## 6. Results
+
+* Practice set: **5/10 solved, 10/10 answered, score 500,000**. The house baseline, line-guess
+  1.0.0, scores **200,000** (2/10) on the same set.
+* Three further sets drawn with `tools/gen.mjs` from the kit's own generator: 4/10 each (the four
+  small instances), 10/10 answered. So 400,000–500,000 is the expected range, twice the baseline.
+* Edge cases checked: a 1×1 grid, a clue of `0` for an empty line, and an all-empty grid.

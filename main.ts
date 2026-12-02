@@ -1,17 +1,17 @@
 // nonogram-solver-01-run-20261202 — an exact nonogram solver.
 //
-// Reads /input/<id>/puzzle.txt and writes /output/<id>/solution.txt (see NOTES.md for the format and
-// for the algorithm). Three layers:
+// Reads /input/<id>/puzzle.txt and writes /output/<id>/solution.txt (see NOTES.md for the format,
+// for the algorithms and for what each of them is measured to be worth).
 //
-//   1. an exact line solver: a forward/backward reachability DP over block placements that settles
-//      every cell which is filled in all placements of a line, or empty in all of them;
-//   2. queue-driven propagation over the W + H lines, with a trail of changed cells so a search node
-//      costs only what it changed;
-//   3. an iterative depth-first search that branches on the most constrained intersection, with
-//      seeded-random restarts when a pass runs past its work cap.
+// Engine 1, below, is the exact solver and the one the score comes from: a line solver that settles
+// every cell forced by all placements of a clue, queue-driven propagation over the W + H lines with
+// a trail of changed cells so a search node costs only what it changed, and an iterative
+// depth-first search branching on the most constrained intersection. Engines 2 and 3 follow, for
+// the large low-density tiers where a single line has ~10^8 consistent arrangements and so line
+// solving settles nothing at all; they take turns with engine 1 in the later rounds.
 //
-// Every cutoff counts line-DP calls, never the clock, so two executions do identical work and write
-// identical bytes on any machine.
+// Every cutoff counts automaton transitions, never the clock, so two executions do identical work
+// and write identical bytes on any machine, fast or slow.
 
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -482,6 +482,7 @@ export function makeSearch(p: Puzzle) {
   const h0 = new Int32Array(N); // h0[x * H + y]: column x's flip cost with cell (x, y) empty
   const h1 = new Int32Array(N);
   const colCost = new Int32Array(W);
+  const wt = new Int32Array(W); // a column that stays violated at a local minimum gains weight
   const dirty = new Uint8Array(W);
   const order = new Int32Array(H);
   let ops = 0;
@@ -605,15 +606,16 @@ export function makeSearch(p: Puzzle) {
     return G[0];
   }
 
-  /** Row y to the cheapest walk under the columns' forced costs; answers the new total cost. */
-  function bestRow(y: number, noise: number): number {
+  /** Row y to the cheapest walk under the columns' weighted forced costs. */
+  function bestRow(y: number, noise: number): void {
     for (let x = 0; x < W; x++) {
       const a = h0[x * H + y];
       const b = h1[x * H + y];
-      w0[x] = a < b + 1 ? a : b + 1;
-      w1[x] = b < a + 1 ? b : a + 1;
+      const k = wt[x];
+      w0[x] = k * (a < b + 1 ? a : b + 1);
+      w1[x] = k * (b < a + 1 ? b : a + 1);
     }
-    return layRow(y, noise);
+    layRow(y, noise);
   }
 
   function scatter(y: number): void {
@@ -636,12 +638,9 @@ export function makeSearch(p: Puzzle) {
       scatter(y);
     }
     dirty.fill(0);
-    let cost = 0;
-    for (let x = 0; x < W; x++) {
-      refresh(x);
-      cost += colCost[x];
-    }
-    let best = cost;
+    wt.fill(1);
+    for (let x = 0; x < W; x++) refresh(x);
+    let best = INF;
     let stale = 0;
     while (ops < cap) {
       for (let y = H - 1; y > 0; y--) {
@@ -650,22 +649,29 @@ export function makeSearch(p: Puzzle) {
         order[y] = order[j];
         order[j] = t;
       }
+      let cost = 0;
       for (let i = 0; i < H; i++) {
-        cost = bestRow(order[i], noise);
-        if (cost === 0) return 1;
+        bestRow(order[i], noise);
         for (let x = 0; x < W; x++) {
           if (!dirty[x]) continue;
           dirty[x] = 0;
           refresh(x);
         }
       }
+      for (let x = 0; x < W; x++) cost += colCost[x];
+      if (cost === 0) return 1;
       if (cost < best) {
         best = cost;
         stale = 0;
-      } else if (++stale > 12) {
+      } else if (++stale > 2) {
+        // A local minimum: the columns still broken get heavier, so the next sweep cannot settle
+        // for the same grid. Weights that have grown far are pulled back in, to keep the landscape
+        // from freezing around whichever column was unlucky early.
         stale = 0;
-        for (let n = rnd(H >> 2) + 1; n > 0; n--) scatter(rnd(H));
-        for (let x = 0; x < W; x++) refresh(x);
+        for (let x = 0; x < W; x++) {
+          if (colCost[x] > 0) wt[x] += 1;
+          else if (wt[x] > 1 && rnd(8) === 0) wt[x] -= 1;
+        }
         best = INF;
       }
     }

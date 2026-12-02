@@ -40,10 +40,14 @@ for (const id of readdirSync(dir).sort()) {
   const p = parsePuzzle(text);
   const s = engines[engine](p);
   const t0 = process.hrtime.bigint();
-  const r =
-    engine === 'seq'
-      ? s.run(allow, seed, noise, Number(arg('hand', '4')), Number(arg('ex', '3000000')))
-      : s.run(allow, seed, engine === 'exact' ? 0 : noise);
+  const restarts = Number(arg('restarts', '1'));
+  let r = 0;
+  for (let n = 0; n < restarts && r !== 1; n++) {
+    r =
+      engine === 'seq'
+        ? s.run(allow, seed + n * 7919, noise, Number(arg('hand', '4')), Number(arg('ex', '3000000')))
+        : s.run(allow, seed + n * 7919, n === 0 && noise === 0 ? 0 : noise);
+  }
   const wall = Number(process.hrtime.bigint() - t0) / 1e9;
   wallAll += wall;
   count++;
